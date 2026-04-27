@@ -1,0 +1,93 @@
+version: "3.9"
+
+networks:
+  gateway-net:
+    driver: bridge
+
+volumes:
+  redis-data:
+
+services:
+
+  # ── Redis ──────────────────────────────────────────────────────────────────
+  redis:
+    image: redis:7.2-alpine
+    container_name: gw-redis
+    networks: [gateway-net]
+    ports: ["6379:6379"]
+    command: >
+      redis-server
+      --appendonly yes
+      --maxmemory 256mb
+      --maxmemory-policy allkeys-lru
+      --hz 20
+    volumes: [redis-data:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
+  # ── Gateway ────────────────────────────────────────────────────────────────
+  gateway:
+    build:
+      context: ./gateway
+      dockerfile: Dockerfile
+    container_name: gw-gateway
+    networks: [gateway-net]
+    ports: ["3000:3000"]
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      REDIS_URL: redis://redis:6379
+      JWT_SECRET: ${JWT_SECRET:-change-me-at-least-32-chars-long!!}
+      JWT_ISSUER: api-gateway
+      JWT_AUDIENCE: api-gateway
+      JWT_ACCESS_EXPIRY: 15m
+      JWT_REFRESH_EXPIRY: 7d
+      AUTH_CACHE_TTL_MS: 30000
+      LOG_LEVEL: info
+      ALLOWED_ORIGINS: http://localhost:5173,http://localhost:80
+      USER_SERVICE_URL:         http://mock-service:4000
+      ORDER_SERVICE_URL:        http://mock-service:4000
+      PRODUCT_SERVICE_URL:      http://mock-service:4000
+      PAYMENT_SERVICE_URL:      http://mock-service:4000
+      NOTIFICATION_SERVICE_URL: http://mock-service:4000
+      INVENTORY_SERVICE_URL:    http://mock-service:4000
+      ANALYTICS_SERVICE_URL:    http://mock-service:4000
+      SEARCH_SERVICE_URL:       http://mock-service:4000
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3000/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+  # ── Mock downstream services ───────────────────────────────────────────────
+  mock-service:
+    build:
+      context: ./services/mock-service
+      dockerfile: Dockerfile
+    container_name: gw-mock-services
+    networks: [gateway-net]
+    ports: ["4000:4000"]
+    environment:
+      PORT: 4000
+    restart: unless-stopped
+
+  # ── React Dashboard ────────────────────────────────────────────────────────
+  dashboard:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: gw-dashboard
+    networks: [gateway-net]
+    ports: ["80:80"]
+    depends_on:
+      gateway:
+        condition: service_healthy
+    restart: unless-stopped
