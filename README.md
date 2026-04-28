@@ -198,6 +198,4 @@ APIGateway/
 
 ---
 
-## License
 
-MIT
